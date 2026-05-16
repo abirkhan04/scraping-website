@@ -98,6 +98,12 @@ Rules:
   - author
   - price
   - quantity
+  - isbn
+
+ISBN Rules:
+- Extract ISBN-10 or ISBN-13 if available
+- Remove spaces and hyphens from ISBN
+- If ISBN is missing return null
 
 Format:
 
@@ -106,7 +112,8 @@ Format:
     "title": "Book Name",
     "author": "Author Name",
     "price": "12.99 EUR",
-    "quantity": 5
+    "quantity": 5,
+    "isbn": "9783161484100"
   }
 ]
 
@@ -118,6 +125,9 @@ If quantity is missing:
 
 If price is missing:
 "price": null
+
+If isbn is missing:
+"isbn": null
 
 Data:
 ${typeof rawData === "string"
@@ -143,13 +153,22 @@ ${typeof rawData === "string"
       },
     });
 
-    const content = completion.choices[0]?.message?.content || "[]";
+    const content =
+      completion.choices[0]?.message?.content || "[]";
 
-    // Handle JSON object wrapper if model returns:
-    // { "books": [...] }
     const parsed = JSON.parse(content);
 
-    return Array.isArray(parsed) ? parsed : parsed.books || [];
+    const books = Array.isArray(parsed)
+      ? parsed
+      : parsed.books || [];
+
+    // Normalize ISBN
+    return books.map((book) => ({
+      ...book,
+      isbn: book?.isbn
+        ? String(book.isbn).replace(/[-\s]/g, "")
+        : null,
+    }));
   } catch (err) {
     console.error("Groq extraction error:", err);
     return [];
