@@ -1,0 +1,20 @@
+{
+  "name": "product-scrapper",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "axios": "^1.16.1",
+    "cheerio": "^1.2.0",
+    "dotenv": "^16.6.1",
+    "express": "^5.2.1",
+    "groq-sdk": "^0.5.0",
+    "puppeteer": "^24.0.0"
+  },
+  "author": "abir",
+  "license": "ISC"
+}
