@@ -1,227 +1,175 @@
 // server.js
 
-import express from "express";
-import axios from "axios";
-import * as cheerio from "cheerio";
-import dotenv from "dotenv";
-import Groq from "groq-sdk";
-
-dotenv.config();
+const express = require("express");
+const puppeteer = require("puppeteer");
 
 const app = express();
+const PORT = 3000;
 
-app.use(express.json());
-
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY,
-});
-
-const PORT = process.env.PORT || 3000;
-
-/**
- * Fetch HTML
- */
-async function fetchHTML(url) {
-  const response = await axios.get(url, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125 Safari/537.36",
-    },
-  });
-
-  return response.data;
-}
-
-/**
- * Extract possible book + author data
- */
-function extractRawBookData(html) {
-  const $ = cheerio.load(html);
-
-  const rawData = [];
-
-  /**
-   * Collect text from many possible elements
-   */
-  $("a, div, span, h1, h2, h3, h4, p").each((_, el) => {
-    const text = $(el).text().trim();
-
-    if (!text) return;
-
-    if (text.length < 5) return;
-    if (text.length > 250) return;
-
-    const lower = text.toLowerCase();
-
-    const ignoreWords = [
-      "login",
-      "konto",
-      "hilfe",
-      "agb",
-      "kontakt",
-      "cookie",
-      "datenschutz",
-      "home",
-      "warenkorb",
-      "registrieren",
-      "anmelden",
-      "suchen",
-    ];
-
-    if (ignoreWords.some((w) => lower.includes(w))) {
-      return;
-    }
-
-    rawData.push(text);
-  });
-
-  return [...new Set(rawData)];
-}
-
-/**
- * Clean with Groq
- */
-async function cleanWithGroq(rawData) {
-  const prompt = `
-You are an AI that extracts bookstore products.
-
-Extract ONLY real books from the provided text.
-
-Rules:
-- Ignore menus, navigation, filters, categories, ads, footer text
-- Remove duplicates
-- Return ONLY a valid JSON array
-- No markdown
-- No explanation
-- Include:
-  - title
-  - author
-  - price
-  - quantity
-
-Format:
-
-[
-  {
-    "title": "Book Name",
-    "author": "Author Name",
-    "price": "12.99 EUR",
-    "quantity": 5
-  }
-]
-
-If author is missing:
-"author": null
-
-If quantity is missing:
-"quantity": null
-
-If price is missing:
-"price": null
-
-Data:
-${typeof rawData === "string"
-  ? rawData
-  : JSON.stringify(rawData).slice(0, 15000)}
-`;
+app.get("/books", async (req, res) => {
+  let browser;
 
   try {
-    const completion = await groq.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
-
-      messages: [
-        {
-          role: "user",
-          content: prompt,
-        },
+    browser = await puppeteer.launch({
+      headless: true,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
       ],
-
-      temperature: 0,
-
-      response_format: {
-        type: "json_object",
-      },
     });
 
-    const content = completion.choices[0]?.message?.content || "[]";
+    const page = await browser.newPage();
 
-    // Handle JSON object wrapper if model returns:
-    // { "books": [...] }
-    const parsed = JSON.parse(content);
+    await page.setViewport({
+      width: 1400,
+      height: 900,
+    });
 
-    return Array.isArray(parsed) ? parsed : parsed.books || [];
-  } catch (err) {
-    console.error("Groq extraction error:", err);
-    return [];
-  }
-}
+    await page.goto("https://bookbot.de/", {
+      waitUntil: "networkidle2",
+      timeout: 0,
+    });
 
-/**
- * Health
- */
-app.get("/", (req, res) => {
-  res.json({
-    success: true,
-    message: "Book + Author Scraper API Running",
-  });
-});
+    // Auto scroll to load more books
+    await autoScroll(page);
 
-/**
- * Main API
- */
-app.post("/scrape-books", async (req, res) => {
-  try {
-    const { url } = req.body;
+    // Wait for lazy loading
+    await new Promise(resolve => setTimeout(resolve, 3000));
 
-    if (!url) {
-      return res.status(400).json({
-        success: false,
-        message: "URL is required",
+    // Extract book data
+    const books = await page.evaluate(() => {
+      const results = [];
+
+      // Get all possible product cards
+      const cards = document.querySelectorAll("a");
+
+      cards.forEach((card) => {
+        const text = card.innerText?.trim();
+
+        if (!text) return;
+
+        const lines = text
+          .split("\n")
+          .map((x) => x.trim())
+          .filter(Boolean);
+
+        // Heuristic extraction
+        let title = null;
+        let author = null;
+        let price = null;
+        let isbn = null;
+        let quantity = 1;
+
+        lines.forEach((line, index) => {
+          // Price detection
+          if (
+            !price &&
+            /€|\d+,\d{2}|\d+\.\d{2}/.test(line)
+          ) {
+            price = line;
+          }
+
+          // ISBN detection
+          if (
+            !isbn &&
+            /(97(8|9))?\d{9}(\d|X)/.test(
+              line.replace(/-/g, "")
+            )
+          ) {
+            isbn = line;
+          }
+        });
+
+        // Usually first line = title
+        if (lines.length >= 1) {
+          title = lines[0];
+        }
+
+        // Usually second line = author
+        if (lines.length >= 2) {
+          author = lines[1];
+        }
+
+        // Quantity if available
+        const qtyMatch = text.match(
+          /(\d+)\s*(stück|pieces|qty|quantity)/i
+        );
+
+        if (qtyMatch) {
+          quantity = Number(qtyMatch[1]);
+        }
+
+        if (title && price) {
+          results.push({
+            title,
+            author,
+            price,
+            quantity,
+            isbn,
+          });
+        }
       });
-    }
 
-    /**
-     * Step 1: Fetch HTML
-     */
-    const html = await fetchHTML(url);
+      // Remove duplicates
+      const unique = [];
+      const seen = new Set();
 
-    /**
-     * Step 2: Extract raw data
-     */
-    const rawData = extractRawBookData(html);
+      for (const item of results) {
+        const key = item.title + item.author;
 
-    /**
-     * Step 3: AI cleanup
-     */
-    const cleaned = await cleanWithGroq(rawData);
+        if (!seen.has(key)) {
+          seen.add(key);
+          unique.push(item);
+        }
+      }
 
-    let books = [];
+      return unique;
+    });
 
-    try {
-      books = JSON.parse(cleaned);
-    } catch {
-      books = cleaned;
-    }
-
-    return res.json({
-      success: true,
-      totalRawItems: rawData.length,
-      totalBooks: Array.isArray(books) ? books.length : 0,
-      data: books,
+    res.json({
+      total: books.length,
+      books,
     });
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
-      success: false,
-      message: error.message,
+    res.status(500).json({
+      error: error.message,
     });
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
   }
 });
 
-/**
- * Start server
- */
+async function autoScroll(page) {
+  await page.evaluate(async () => {
+    await new Promise((resolve) => {
+      let totalHeight = 0;
+      const distance = 500;
+      const maxScrolls = 50;
+
+      let scrolls = 0;
+
+      const timer = setInterval(() => {
+        window.scrollBy(0, distance);
+
+        totalHeight += distance;
+        scrolls++;
+
+        if (
+          scrolls >= maxScrolls ||
+          totalHeight >= document.body.scrollHeight
+        ) {
+          clearInterval(timer);
+          resolve();
+        }
+      }, 400);
+    });
+  });
+}
+
 app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+  console.log(`Server running at http://localhost:${PORT}`);
 });
